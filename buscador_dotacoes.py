@@ -9,6 +9,7 @@ from datetime import datetime
 from difflib import SequenceMatcher
 import subprocess
 import threading
+from PIL import Image, ImageTk
 
 
 def get_base_path():
@@ -539,6 +540,16 @@ style.configure("TCombobox", font=("Segoe UI", 9))
 
 frame_top = tk.Frame(root, bg="#1a3c6e", height=50)
 frame_top.pack(fill=tk.X)
+
+brasao_path = os.path.join(get_base_path(), 'ina-1.png')
+if os.path.exists(brasao_path):
+    img_raw = Image.open(brasao_path)
+    img_raw = img_raw.resize((45, 45), Image.Resampling.LANCZOS)
+    brasao_photo = ImageTk.PhotoImage(img_raw)
+    lbl_brasao = tk.Label(frame_top, image=brasao_photo, bg="#1a3c6e")
+    lbl_brasao.image = brasao_photo
+    lbl_brasao.pack(side=tk.LEFT, padx=15, pady=2)
+
 lbl_title = tk.Label(frame_top, text="BUSCADOR DE DOTAÇÕES ORÇAMENTÁRIAS", font=("Segoe UI", 14, "bold"), bg="#1a3c6e", fg="white")
 lbl_title.pack(pady=10)
 
