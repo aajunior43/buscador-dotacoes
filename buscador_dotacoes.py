@@ -8,6 +8,7 @@ import tempfile
 from datetime import datetime
 from difflib import SequenceMatcher
 import subprocess
+import threading
 
 
 def get_base_path():
@@ -228,63 +229,59 @@ def buscar():
     funcao = combo_funcao.get()
     natureza_key = combo_natureza.get()
     recurso_key = combo_recurso.get()
-
     natureza_code = NATUREZA_MAP.get(natureza_key, "")
     recurso_text = RECURSO_MAP.get(recurso_key, "")
-
     try:
         saldo_min = float(entry_saldo.get().replace(",", "."))
     except ValueError:
         saldo_min = 0.0
-
     termo = entry_termo.get().strip().upper()
 
-    resultados = []
-    for row in dados:
-        depto_val = row.get("Descrição do organograma", "")
-        funcao_val = row.get("Descrição da função", "")
-        natureza_val = row.get("Natureza de Despesa", "")
-        desc_natureza = row.get("Descrição da natureza de despesa", "")
-        recurso_val = row.get("Descrição do recurso", "")
-        saldo_val = row.get("Saldo atual da despesa", "0")
-        acao = row.get("Descrição da ação", "")
+    lbl_status.config(text="⏳ Buscando...", foreground="#e67e22")
+    root.update()
 
-        if depto != "Todos" and depto not in depto_val:
-            continue
-        if funcao != "Todas" and funcao not in funcao_val:
-            continue
-        if natureza_code and not natureza_val.startswith(natureza_code):
-            continue
-        if recurso_text and recurso_text not in recurso_val:
-            continue
-        if parse_valor(saldo_val) < saldo_min:
-            continue
-        if termo:
-            texto_busca = f"{acao} {depto_val} {desc_natureza}".upper()
-            if termo not in texto_busca:
-                continue
+    def worker():
+        global resultados_cache
+        res = []
+        for row in dados:
+            depto_val = row.get("Descrição do organograma", "")
+            funcao_val = row.get("Descrição da função", "")
+            natureza_val = row.get("Natureza de Despesa", "")
+            desc_natureza = row.get("Descrição da natureza de despesa", "")
+            recurso_val = row.get("Descrição do recurso", "")
+            saldo_val = row.get("Saldo atual da despesa", "0")
+            acao = row.get("Descrição da ação", "")
 
-        resultados.append(row)
+            if depto != "Todos" and depto not in depto_val: continue
+            if funcao != "Todas" and funcao not in funcao_val: continue
+            if natureza_code and not natureza_val.startswith(natureza_code): continue
+            if recurso_text and recurso_text not in recurso_val: continue
+            if parse_valor(saldo_val) < saldo_min: continue
+            if termo:
+                texto_busca = f"{acao} {depto_val} {desc_natureza}".upper()
+                if termo not in texto_busca: continue
+            res.append(row)
+        resultados_cache = res
+        root.after(0, update_ui_busca)
 
-    resultados_cache = resultados
+    def update_ui_busca():
+        for item in tree.get_children(): tree.delete(item)
+        for row in resultados_cache:
+            tree.insert("", tk.END, values=(
+                row.get("Número da despesa", ""),
+                row.get("Descrição do organograma", ""),
+                row.get("Descrição da ação", ""),
+                row.get("Natureza de Despesa", "")[:10],
+                row.get("Descrição da natureza de despesa", ""),
+                row.get("Descrição do recurso", ""),
+                format_moeda(parse_valor(row.get("Saldo atual da despesa", "0"))),
+            ))
+        lbl_contador.config(text=f"Encontrados: {len(resultados_cache)} dotação(ões)")
+        atualizar_saldo_total()
+        lbl_mem.config(text=f"RAM: {get_mem_usage():.1f} MB")
+        lbl_status.config(text="✅ Pronto", foreground="#27ae60")
 
-    for item in tree.get_children():
-        tree.delete(item)
-
-    for row in resultados:
-        tree.insert("", tk.END, values=(
-            row.get("Número da despesa", ""),
-            row.get("Descrição do organograma", ""),
-            row.get("Descrição da ação", ""),
-            row.get("Natureza de Despesa", "")[:10],
-            row.get("Descrição da natureza de despesa", ""),
-            row.get("Descrição do recurso", ""),
-            format_moeda(parse_valor(row.get("Saldo atual da despesa", "0"))),
-        ))
-
-    lbl_contador.config(text=f"Encontrados: {len(resultados)} dotação(ões)")
-    atualizar_saldo_total()
-    lbl_mem.config(text=f"RAM: {get_mem_usage():.1f} MB")
+    threading.Thread(target=worker, daemon=True).start()
 
 
 def atualizar_saldo_total():
@@ -315,8 +312,7 @@ def buscar_semelhantes():
         return
 
     idx = tree.index(selected[0])
-    if idx >= len(resultados_cache):
-        return
+    if idx >= len(resultados_cache): return
 
     ref = resultados_cache[idx]
     ref_id = ref.get("Número da despesa", "")
@@ -325,60 +321,45 @@ def buscar_semelhantes():
     ref_recurso = ref.get("Descrição do recurso", "")
     ref_acao = ref.get("Descrição da ação", "")
 
-    semelhantes = []
+    lbl_status.config(text="⏳ Buscando semelhantes...", foreground="#e67e22")
+    root.update()
 
-    for row in dados_cache:
-        if row.get("Número da despesa", "") == ref_id:
-            continue
+    def worker():
+        global resultados_cache
+        sem = []
+        for row in dados_cache:
+            if row.get("Número da despesa", "") == ref_id: continue
+            pontos = 0
+            if ref_natureza and row.get("Natureza de Despesa", "").startswith(ref_natureza[:10]): pontos += 3
+            if ref_recurso and row.get("Descrição do recurso", "") == ref_recurso: pontos += 3
+            if ref_acao:
+                row_acao = row.get("Descrição da ação", "")
+                if row_acao and SequenceMatcher(None, ref_acao.lower(), row_acao.lower()).ratio() > 0.7: pontos += 2
+            if ref_depto and row.get("Descrição do organograma", "") == ref_depto: pontos += 1
+            if pontos >= 3: sem.append((pontos, row))
+        sem.sort(key=lambda x: x[0], reverse=True)
+        resultados_cache = [s[1] for s in sem]
+        root.after(0, lambda: update_ui_semelhantes(sem, ref_id))
 
-        pontos = 0
+    def update_ui_semelhantes(sem, ref_id):
+        for item in tree.get_children(): tree.delete(item)
+        for pontos, row in sem:
+            tree.insert("", tk.END, values=(
+                row.get("Número da despesa", ""),
+                row.get("Descrição do organograma", ""),
+                row.get("Descrição da ação", ""),
+                row.get("Natureza de Despesa", "")[:10],
+                row.get("Descrição da natureza de despesa", ""),
+                row.get("Descrição do recurso", ""),
+                format_moeda(parse_valor(row.get("Saldo atual da despesa", "0"))),
+            ))
+        max_pontos = sem[0][0] if sem else 0
+        lbl_contador.config(text=f"Semelhantes a ID {ref_id}: {len(sem)} | Melhor: {max_pontos} pts")
+        atualizar_saldo_total()
+        lbl_mem.config(text=f"RAM: {get_mem_usage():.1f} MB")
+        lbl_status.config(text="✅ Pronto", foreground="#27ae60")
 
-        # Natureza (Prefixo forte) - +3 pts
-        if ref_natureza and row.get("Natureza de Despesa", "").startswith(ref_natureza[:10]):
-            pontos += 3
-
-        # Recurso (Exato) - +3 pts
-        if ref_recurso and row.get("Descrição do recurso", "") == ref_recurso:
-            pontos += 3
-
-        # Ação (Fuzzy - Similaridade de texto) - +2 pts
-        if ref_acao:
-            row_acao = row.get("Descrição da ação", "")
-            if row_acao:
-                sim_acao = SequenceMatcher(None, ref_acao.lower(), row_acao.lower()).ratio()
-                if sim_acao > 0.7:
-                    pontos += 2
-
-        # Departamento (Exato) - +1 pt
-        if ref_depto and row.get("Descrição do organograma", "") == ref_depto:
-            pontos += 1
-
-        # Filtro de relevância: só mostra se tiver pontuação mínima (3 pts)
-        if pontos >= 3:
-            semelhantes.append((pontos, row))
-
-    semelhantes.sort(key=lambda x: x[0], reverse=True)
-
-    resultados_cache = [s[1] for s in semelhantes]
-
-    for item in tree.get_children():
-        tree.delete(item)
-
-    for pontos, row in semelhantes:
-        tree.insert("", tk.END, values=(
-            row.get("Número da despesa", ""),
-            row.get("Descrição do organograma", ""),
-            row.get("Descrição da ação", ""),
-            row.get("Natureza de Despesa", "")[:10],
-            row.get("Descrição da natureza de despesa", ""),
-            row.get("Descrição do recurso", ""),
-            format_moeda(parse_valor(row.get("Saldo atual da despesa", "0"))),
-        ))
-
-    max_pontos = semelhantes[0][0] if semelhantes else 0
-    lbl_contador.config(text=f"Semelhantes a ID {ref_id}: {len(semelhantes)} | Melhor: {max_pontos} pts")
-    atualizar_saldo_total()
-    lbl_mem.config(text=f"RAM: {get_mem_usage():.1f} MB")
+    threading.Thread(target=worker, daemon=True).start()
 
 
 def copiar_id():
@@ -658,6 +639,9 @@ lbl_info.pack(side=tk.RIGHT)
 
 lbl_mem = ttk.Label(frame_status, text="RAM: 0.0 MB", font=("Segoe UI", 9, "bold"), foreground="#d9534f")
 lbl_mem.pack(side=tk.RIGHT, padx=20)
+
+lbl_status = ttk.Label(frame_status, text="✅ Pronto", font=("Segoe UI", 9, "bold"), foreground="#27ae60")
+lbl_status.pack(side=tk.RIGHT, padx=20)
 
 load_csv()
 lbl_mem.config(text=f"RAM: {get_mem_usage():.1f} MB")
