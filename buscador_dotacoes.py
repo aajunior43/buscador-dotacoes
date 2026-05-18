@@ -2,11 +2,34 @@ import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 import csv
 import os
+import sys
 import webbrowser
 import tempfile
 from datetime import datetime
+from difflib import SequenceMatcher
+import subprocess
 
-CSV_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "Relação de Despesas.csv")
+
+def get_base_path():
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(sys.executable)
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+def find_csv():
+    base = get_base_path()
+    csvs = [f for f in os.listdir(base) if f.lower().endswith(".csv")]
+    if not csvs:
+        return None
+    if len(csvs) == 1:
+        return os.path.join(base, csvs[0])
+    preferred = [f for f in csvs if "despesa" in f.lower() or "dotacao" in f.lower()]
+    if preferred:
+        return os.path.join(base, preferred[0])
+    return os.path.join(base, csvs[0])
+
+
+CSV_PATH = find_csv()
 
 NATUREZAS = [
     "Todas",
@@ -75,6 +98,24 @@ DEPARTAMENTOS = [
     "RESERVA DE CONTINGENCIA",
 ]
 
+FUNCOES = [
+    "Todas",
+    "Legislativa",
+    "Administração",
+    "Segurança Pública",
+    "Educação",
+    "Saúde",
+    "Gestão Orçamentária e Financeira",
+    "Transporte",
+    "Habitação e Urbanismo",
+    "Agricultura",
+    "Assistência Social",
+    "Trabalho",
+    "Cultura",
+    "Desporto e Lazer",
+    "Encargos Especiais",
+]
+
 RECURSO_MAP = {
     "Todos": "",
     "Recursos Ordinários (Livres)": "ORDINÁRIOS",
@@ -134,6 +175,21 @@ dados_cache = []
 resultados_cache = []
 
 
+def get_mem_usage():
+    try:
+        pid = os.getpid()
+        output = subprocess.check_output(['tasklist', '/FI', f'PID eq {pid}', '/FO', 'CSV'], shell=True).decode('utf-8', errors='ignore')
+        lines = output.strip().split('\n')
+        if len(lines) > 1:
+            reader = csv.reader([lines[-1]])
+            row = next(reader)
+            mem_str = row[4].replace(' K', '').replace(',', '')
+            return float(mem_str) / 1024
+    except Exception:
+        return 0
+    return 0
+
+
 def load_csv():
     global dados_cache
     if dados_cache:
@@ -169,6 +225,7 @@ def buscar():
         return
 
     depto = combo_depto.get()
+    funcao = combo_funcao.get()
     natureza_key = combo_natureza.get()
     recurso_key = combo_recurso.get()
 
@@ -185,6 +242,7 @@ def buscar():
     resultados = []
     for row in dados:
         depto_val = row.get("Descrição do organograma", "")
+        funcao_val = row.get("Descrição da função", "")
         natureza_val = row.get("Natureza de Despesa", "")
         desc_natureza = row.get("Descrição da natureza de despesa", "")
         recurso_val = row.get("Descrição do recurso", "")
@@ -192,6 +250,8 @@ def buscar():
         acao = row.get("Descrição da ação", "")
 
         if depto != "Todos" and depto not in depto_val:
+            continue
+        if funcao != "Todas" and funcao not in funcao_val:
             continue
         if natureza_code and not natureza_val.startswith(natureza_code):
             continue
@@ -224,6 +284,7 @@ def buscar():
 
     lbl_contador.config(text=f"Encontrados: {len(resultados)} dotação(ões)")
     atualizar_saldo_total()
+    lbl_mem.config(text=f"RAM: {get_mem_usage():.1f} MB")
 
 
 def atualizar_saldo_total():
@@ -234,6 +295,7 @@ def atualizar_saldo_total():
 def limpar():
     global resultados_cache
     combo_depto.current(0)
+    combo_funcao.current(0)
     combo_natureza.current(0)
     combo_recurso.current(0)
     entry_saldo.delete(0, tk.END)
@@ -257,30 +319,52 @@ def buscar_semelhantes():
         return
 
     ref = resultados_cache[idx]
-    ref_natureza = ref.get("Natureza de Despesa", "")[:10]
+    ref_id = ref.get("Número da despesa", "")
+    ref_natureza = ref.get("Natureza de Despesa", "")
     ref_depto = ref.get("Descrição do organograma", "")
-    ref_desc_natureza = ref.get("Descrição da natureza de despesa", "")
+    ref_recurso = ref.get("Descrição do recurso", "")
+    ref_acao = ref.get("Descrição da ação", "")
 
     semelhantes = []
+
     for row in dados_cache:
-        if row.get("Número da despesa", "") == ref.get("Número da despesa", ""):
+        if row.get("Número da despesa", "") == ref_id:
             continue
-        depto_val = row.get("Descrição do organograma", "")
-        natureza_val = row.get("Natureza de Despesa", "")
-        desc_natureza = row.get("Descrição da natureza de despesa", "")
 
-        mesma_natureza = natureza_val.startswith(ref_natureza)
-        mesmo_depto = (ref_depto == depto_val)
+        pontos = 0
 
-        if mesma_natureza or mesmo_depto:
-            semelhantes.append(row)
+        # Natureza (Prefixo forte) - +3 pts
+        if ref_natureza and row.get("Natureza de Despesa", "").startswith(ref_natureza[:10]):
+            pontos += 3
 
-    resultados_cache = semelhantes
+        # Recurso (Exato) - +3 pts
+        if ref_recurso and row.get("Descrição do recurso", "") == ref_recurso:
+            pontos += 3
+
+        # Ação (Fuzzy - Similaridade de texto) - +2 pts
+        if ref_acao:
+            row_acao = row.get("Descrição da ação", "")
+            if row_acao:
+                sim_acao = SequenceMatcher(None, ref_acao.lower(), row_acao.lower()).ratio()
+                if sim_acao > 0.7:
+                    pontos += 2
+
+        # Departamento (Exato) - +1 pt
+        if ref_depto and row.get("Descrição do organograma", "") == ref_depto:
+            pontos += 1
+
+        # Filtro de relevância: só mostra se tiver pontuação mínima (3 pts)
+        if pontos >= 3:
+            semelhantes.append((pontos, row))
+
+    semelhantes.sort(key=lambda x: x[0], reverse=True)
+
+    resultados_cache = [s[1] for s in semelhantes]
 
     for item in tree.get_children():
         tree.delete(item)
 
-    for row in semelhantes:
+    for pontos, row in semelhantes:
         tree.insert("", tk.END, values=(
             row.get("Número da despesa", ""),
             row.get("Descrição do organograma", ""),
@@ -291,8 +375,10 @@ def buscar_semelhantes():
             format_moeda(parse_valor(row.get("Saldo atual da despesa", "0"))),
         ))
 
-    lbl_contador.config(text=f"Semelhantes a ID {ref.get('Número da despesa', '')}: {len(semelhantes)} dotação(ões)")
+    max_pontos = semelhantes[0][0] if semelhantes else 0
+    lbl_contador.config(text=f"Semelhantes a ID {ref_id}: {len(semelhantes)} | Melhor: {max_pontos} pts")
     atualizar_saldo_total()
+    lbl_mem.config(text=f"RAM: {get_mem_usage():.1f} MB")
 
 
 def copiar_id():
@@ -482,19 +568,24 @@ row_inputs = tk.Frame(frame_filtro, bg="#f0f0f0")
 row_inputs.pack(fill=tk.X, pady=2)
 
 tk.Label(row_inputs, text="Departamento:", bg="#f0f0f0", font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=(0, 3))
-combo_depto = ttk.Combobox(row_inputs, values=DEPARTAMENTOS, width=24, state="readonly")
+combo_depto = ttk.Combobox(row_inputs, values=DEPARTAMENTOS, width=22, state="readonly")
 combo_depto.current(0)
-combo_depto.pack(side=tk.LEFT, padx=(0, 8))
+combo_depto.pack(side=tk.LEFT, padx=(0, 6))
+
+tk.Label(row_inputs, text="Função:", bg="#f0f0f0", font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=(0, 3))
+combo_funcao = ttk.Combobox(row_inputs, values=FUNCOES, width=18, state="readonly")
+combo_funcao.current(0)
+combo_funcao.pack(side=tk.LEFT, padx=(0, 6))
 
 tk.Label(row_inputs, text="Natureza:", bg="#f0f0f0", font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=(0, 3))
-combo_natureza = ttk.Combobox(row_inputs, values=NATUREZAS, width=28, state="readonly")
+combo_natureza = ttk.Combobox(row_inputs, values=NATUREZAS, width=26, state="readonly")
 combo_natureza.current(0)
-combo_natureza.pack(side=tk.LEFT, padx=(0, 8))
+combo_natureza.pack(side=tk.LEFT, padx=(0, 6))
 
 tk.Label(row_inputs, text="Recurso:", bg="#f0f0f0", font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=(0, 3))
-combo_recurso = ttk.Combobox(row_inputs, values=RECURSOS, width=22, state="readonly")
+combo_recurso = ttk.Combobox(row_inputs, values=RECURSOS, width=20, state="readonly")
 combo_recurso.current(0)
-combo_recurso.pack(side=tk.LEFT, padx=(0, 8))
+combo_recurso.pack(side=tk.LEFT, padx=(0, 6))
 
 row_inputs2 = tk.Frame(frame_filtro, bg="#f0f0f0")
 row_inputs2.pack(fill=tk.X, pady=2)
@@ -565,6 +656,10 @@ lbl_saldo_total.pack(side=tk.LEFT, padx=20)
 lbl_info = ttk.Label(frame_status, text="Duplo clique = detalhes  |  Busca por termo inclui: ação, departamento e natureza", foreground="gray")
 lbl_info.pack(side=tk.RIGHT)
 
+lbl_mem = ttk.Label(frame_status, text="RAM: 0.0 MB", font=("Segoe UI", 9, "bold"), foreground="#d9534f")
+lbl_mem.pack(side=tk.RIGHT, padx=20)
+
 load_csv()
+lbl_mem.config(text=f"RAM: {get_mem_usage():.1f} MB")
 
 root.mainloop()
